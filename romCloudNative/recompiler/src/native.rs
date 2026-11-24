@@ -2777,6 +2777,66 @@ impl<'n, 'a, 'b> Tr<'n, 'a, 'b> {
         }
         let dst = self.xmm(ins, 0);
         let name = || format!("rcn_op_{m:?}").to_lowercase();
+        // Conversions exactes traduites en ligne (sans appel au runtime) : arrondi au plus près, celui des
+        // programmes Windows ; cvttps2dq rend 0x80000000 (« entier indéfini ») hors des bornes et pour NaN.
+        if matches!(m, M::Cvttps2dq | M::Cvtdq2ps | M::Cvtdq2pd | M::Cvtps2pd | M::Cvtpd2ps) {
+            use types::{F32X4, F64X2, I32X4, I64X2, I8X16};
+            let d = dst?;
+            let half = matches!(m, M::Cvtdq2pd | M::Cvtps2pd);
+            let b = match self.xmm(ins, 1) {
+                Some(s) => self.vload_xmm(s),
+                None if half => {
+                    let p = self.x128(ins, 1)?;
+                    let low = self.mem_load(I64, p);
+                    let v = self.b.ins().scalar_to_vector(I64X2, low);
+                    self.vcast(I8X16, v)
+                }
+                None => {
+                    let p = self.x128(ins, 1)?;
+                    self.mem_load(I8X16, p)
+                }
+            };
+            let r = match m {
+                M::Cvttps2dq => {
+                    let x = self.vcast(F32X4, b);
+                    let sat = self.b.ins().fcvt_to_sint_sat(I32X4, x);
+                    let lo = self.b.ins().f32const(-2147483648.0);
+                    let lo = self.b.ins().splat(F32X4, lo);
+                    let hi = self.b.ins().f32const(2147483648.0);
+                    let hi = self.b.ins().splat(F32X4, hi);
+                    let ge = self.b.ins().fcmp(FloatCC::GreaterThanOrEqual, x, lo);
+                    let lt = self.b.ins().fcmp(FloatCC::LessThan, x, hi);
+                    let ok = self.b.ins().band(ge, lt);
+                    let bad = self.b.ins().iconst(I32, 0x8000_0000u32 as i32 as i64);
+                    let bad = self.b.ins().splat(I32X4, bad);
+                    let v = self.b.ins().bitselect(ok, sat, bad);
+                    self.vcast(I8X16, v)
+                }
+                M::Cvtdq2ps => {
+                    let x = self.vcast(I32X4, b);
+                    let v = self.b.ins().fcvt_from_sint(F32X4, x);
+                    self.vcast(I8X16, v)
+                }
+                M::Cvtdq2pd => {
+                    let x = self.vcast(I32X4, b);
+                    let w = self.b.ins().swiden_low(x);
+                    let v = self.b.ins().fcvt_from_sint(F64X2, w);
+                    self.vcast(I8X16, v)
+                }
+                M::Cvtps2pd => {
+                    let x = self.vcast(F32X4, b);
+                    let v = self.b.ins().fvpromote_low(x);
+                    self.vcast(I8X16, v)
+                }
+                _ => {
+                    let x = self.vcast(F64X2, b);
+                    let v = self.b.ins().fvdemote(x);
+                    self.vcast(I8X16, v)
+                }
+            };
+            self.xmm_set(d, r);
+            return Some(());
+        }
         if FLOAT_INLINE.contains(&m) || SHUFFLE_INLINE.contains(&m) {
             let d = dst?;
             let a = self.vload_xmm(d);
@@ -4182,7 +4242,7 @@ impl<'n, 'a, 'b> Tr<'n, 'a, 'b> {
                             let disp = self.b.ins().sextend(I64, disp);
                             let mut t = self.b.ins().iadd(ret_addr, disp);
                             if ps == 4 {
-                                t = self.b.ins().band_imm(t, 0xFFFF_FFFF);
+                                t = self.b.ins().band_imm_u(t, 0xFFFF_FFFF);
                             }
                             self.push(ret_addr);
                             self.call_address(t);

@@ -6,6 +6,7 @@
 //
 // Compilation (llvm-mingw) : x86_64-w64-mingw32-clang -O2 crt.c -o crt.exe
 #include <ctype.h>
+#include <emmintrin.h>
 #include <errno.h>
 #include <math.h>
 #include <setjmp.h>
@@ -48,6 +49,27 @@ static jmp_buf jump;
 static void thrower(int depth) {
     if (depth == 0) longjmp(jump, 7);
     thrower(depth - 1);
+}
+
+// Conversions SSE sur des valeurs remarquables (NaN, infinis, bornes, -0, milieux) : traduites en ligne.
+static void sseConversions(void) {
+    static volatile float f[8] = {1.5f, -2.5f, 2147483520.0f, -2147483648.0f, 2147483648.0f, -3.0e9f, 0.0f, -0.0f};
+    static volatile int i[4] = {-1, 2147483647, (int)0x80000000, 7};
+    static volatile double d[4] = {1.0e300, -1.5, 3.4028235677973366e38, 0.1};
+    float nan = 0.0f / 0.0f, inf = 1.0f / 0.0f;
+    __m128 a = _mm_set_ps(f[3], f[2], f[1], f[0]), b = _mm_set_ps(f[7], f[6], f[5], f[4]), c = _mm_set_ps(-inf, inf, -nan, nan);
+    __m128i ia = _mm_set_epi32(i[3], i[2], i[1], i[0]);
+    __m128d da = _mm_set_pd(d[1], d[0]), db = _mm_set_pd(d[3], d[2]);
+    __m128i r[9] = {
+        _mm_cvttps_epi32(a), _mm_cvttps_epi32(b), _mm_cvttps_epi32(c), _mm_castps_si128(_mm_cvtepi32_ps(ia)),
+        _mm_castpd_si128(_mm_cvtepi32_pd(ia)), _mm_castpd_si128(_mm_cvtps_pd(a)), _mm_castpd_si128(_mm_cvtps_pd(c)),
+        _mm_castps_si128(_mm_cvtpd_ps(da)), _mm_castps_si128(_mm_cvtpd_ps(db)),
+    };
+    for (int k = 0; k < 9; k++) {
+        uint32_t w[4];
+        memcpy(w, &r[k], 16);
+        printf("sse %d : %08x %08x %08x %08x\n", k, w[0], w[1], w[2], w[3]);
+    }
 }
 
 int main(int argc, char **argv) {
@@ -144,6 +166,8 @@ int main(int argc, char **argv) {
     int jumped = setjmp(jump);
     if (jumped == 0) thrower(5);
     printf("longjmp %d\n", jumped);
+
+    sseConversions();
 
     time_t now = time(NULL);
     printf("time %s, clock %s\n", now > 1700000000 ? "plausible" : "faux", clock() >= 0 ? "ok" : "faux");
