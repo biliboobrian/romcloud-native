@@ -4162,6 +4162,33 @@ impl<'n, 'a, 'b> Tr<'n, 'a, 'b> {
                         }
                         // Code dynamique : appel par adresse (autre code du jeu, DLL, fonction de l'hôte, ou
                         // fonction du bloc déjà traduite).
+                        // « call rel32 » : le déplacement est relu dans le code du jeu à chaque appel. Mono
+                        // réécrit ces sites une fois la méthode visée compilée (le trampoline de compilation
+                        // laisse place à la méthode) : sans cette relecture, le code traduit repasserait par
+                        // le trampoline et ses recherches à chaque appel, pour toujours.
+                        // Mono annule aussi des sites (initialisation de classe faite : l'appel devient des
+                        // nop) : si l'octet du site n'est plus E8, l'appel n'a pas lieu.
+                        _ if self.n.dynamic && ins.len() == 5 => {
+                            self.flush_regs();
+                            let op_at = self.b.ins().iadd_imm_s(ret_addr, -5);
+                            let op = self.b.ins().load(I8, MemFlagsData::trusted(), op_at, 0);
+                            let is_call = self.b.ins().icmp_imm_s(IntCC::Equal, op, 0xE8u8 as i8 as i64);
+                            let call = self.b.create_block();
+                            let done = self.b.create_block();
+                            self.b.ins().brif(is_call, call, &[], done, &[]);
+                            self.switch_block(call);
+                            let disp_at = self.b.ins().iadd_imm_s(ret_addr, -4);
+                            let disp = self.b.ins().load(I32, MemFlagsData::trusted(), disp_at, 0);
+                            let disp = self.b.ins().sextend(I64, disp);
+                            let mut t = self.b.ins().iadd(ret_addr, disp);
+                            if ps == 4 {
+                                t = self.b.ins().band_imm(t, 0xFFFF_FFFF);
+                            }
+                            self.push(ret_addr);
+                            self.call_address(t);
+                            self.b.ins().jump(done, &[]);
+                            self.switch_block(done);
+                        }
                         _ if self.n.dynamic => {
                             let t = self.b.ins().iconst(I64, ins.near_branch_target() as i64);
                             self.push(ret_addr);
