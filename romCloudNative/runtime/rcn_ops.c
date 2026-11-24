@@ -760,26 +760,79 @@ void rcn_op_nan_born(RcnCtx *ctx, u64 rva) {
 
 // Code traduit avec --probe-fn : entrée d'une fonction surveillée, notée une fois (avec la pile du jeu),
 // puis comptée ; le compte de chacune est écrit toutes les 2000 entrées.
-void rcn_op_probe(RcnCtx *ctx, u64 rva) {
+// Jeux 32 bits : chaque entrée est aussi rangée par « site » — la première adresse de retour de la pile du jeu
+// qui pointe dans du code traduit à la volée (méthode compilée par Mono qui a mené ici) — et les sites les
+// plus fréquents sont écrits avec le compte.
+void rcn_op_probe(RcnCtx *ctx, u64 rva, u64 esp) {
+    enum { SITES = 256 };
     static struct {
         u64 rva, count;
-    } seen[64];
+        u32 site[SITES], hits[SITES];
+    } seen[16];
     static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    u32 site = 0;
+    if (ctx->bits32 && esp >= 0x10000) {
+        for (int i = 0; i < 48 && !site; i++) {
+            u32 v = rd32(esp + 4u * (u32)i);
+            const RcnLoaded *l = v >= 0x10000 ? rcn_loaded_at(ctx->proc, v) : NULL;
+            if (l && !strncmp(l->name, "code@", 5)) site = v;
+        }
+    }
     pthread_mutex_lock(&lock);
     int k = 0;
-    while (k < 64 && seen[k].rva && seen[k].rva != rva) k++;
+    while (k < 16 && seen[k].rva && seen[k].rva != rva) k++;
     u64 n = 0;
-    if (k < 64) {
+    if (k < 16) {
         seen[k].rva = rva;
         n = ++seen[k].count;
+        for (u32 j = 0; j < SITES; j++) {
+            if (seen[k].site[j] == site || !seen[k].hits[j]) {
+                seen[k].site[j] = site, seen[k].hits[j]++;
+                break;
+            }
+        }
+    }
+    if (k < 16 && n % 20000 == 0) {
+        char text[600];
+        size_t len = 0;
+        // Les dix sites les plus fréquents (tri par sélection sur une copie).
+        u32 hits[SITES], sites[SITES];
+        memcpy(hits, seen[k].hits, sizeof hits);
+        memcpy(sites, seen[k].site, sizeof sites);
+        text[0] = 0;
+        for (int top = 0; top < 10; top++) {
+            u32 best = 0, at = 0;
+            for (u32 j = 0; j < SITES; j++)
+                if (hits[j] > best) best = hits[j], at = j;
+            if (!best) break;
+            len += (size_t)snprintf(text + len, sizeof text - len, " %x:%u", sites[at], best);
+            hits[at] = 0;
+            if (len >= sizeof text) break;
+        }
+        rcn_log("fonction surveillée 0x%llx : %llu entrées ; sites%s", (unsigned long long)rva, (unsigned long long)n, text);
+    }
+    // Toutes les 500 000 entrées : les 32 premiers mots de la pile du jeu, tels quels.
+    if (k < 16 && n % 500000 == 0 && ctx->bits32 && esp >= 0x10000) {
+        char words[400];
+        size_t len = 0;
+        for (int i = 0; i < 32 && len + 10 < sizeof words; i++) len += (size_t)snprintf(words + len, sizeof words - len, " %x", rd32(esp + 4u * (u32)i));
+        rcn_log("fonction surveillée 0x%llx, pile du jeu (esp %llx) :%s", (unsigned long long)rva, (unsigned long long)esp, words);
+        // Deuxième argument (trampolines de Mono : adresse de retour du site d'appel) : les 16 octets qui le
+        // précèdent, l'instruction d'appel.
+        u32 code = rd32(esp + 8);
+        void *start = NULL;
+        size_t size = 0;
+        if (code > 0x10010 && rcn_low_block_range(PTR(code - 16), &start, &size)) {
+            len = 0;
+            for (u32 a = code - 16; a < code + 4; a++) len += (size_t)snprintf(words + len, sizeof words - len, a == code ? "|%02x" : " %02x", *(const u8 *)PTR(a));
+            rcn_log("fonction surveillée 0x%llx, code avant %x :%s", (unsigned long long)rva, code, words);
+        }
     }
     pthread_mutex_unlock(&lock);
     if (n == 1) {
         char what[64];
         snprintf(what, sizeof what, "fonction surveillée 0x%llx", (unsigned long long)rva);
         rcn_guest_stack_once(ctx, what);
-    } else if (n % 2000 == 0) {
-        rcn_log("fonction surveillée 0x%llx : %llu entrées", (unsigned long long)rva, (unsigned long long)n);
     }
 }
 

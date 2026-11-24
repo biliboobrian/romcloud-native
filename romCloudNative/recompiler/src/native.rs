@@ -4216,19 +4216,15 @@ impl<'n, 'a, 'b> Tr<'n, 'a, 'b> {
                 let ret_addr = self.b.ins().iadd_imm_s(self.base, next as i64);
                 if is_near_branch(ins) {
                     match direct {
-                        Some(t) if self.n.funcs.contains(&t) => {
-                            self.push(ret_addr);
-                            self.call_func(t);
-                        }
-                        // Code dynamique : appel par adresse (autre code du jeu, DLL, fonction de l'hôte, ou
-                        // fonction du bloc déjà traduite).
-                        // « call rel32 » : le déplacement est relu dans le code du jeu à chaque appel. Mono
-                        // réécrit ces sites une fois la méthode visée compilée (le trampoline de compilation
-                        // laisse place à la méthode) : sans cette relecture, le code traduit repasserait par
-                        // le trampoline et ses recherches à chaque appel, pour toujours.
-                        // Mono annule aussi des sites (initialisation de classe faite : l'appel devient des
-                        // nop) : si l'octet du site n'est plus E8, l'appel n'a pas lieu.
+                        // Code dynamique, « call rel32 » : le déplacement est relu dans le code du jeu à chaque
+                        // appel. Mono réécrit ces sites une fois la méthode visée compilée (le trampoline de
+                        // compilation, souvent placé dans le même bloc de code, laisse place à la méthode) :
+                        // sans cette relecture, le code traduit repasserait par le trampoline et ses recherches
+                        // à chaque appel, pour toujours. Mono annule aussi des sites (initialisation de classe
+                        // faite : l'appel devient des nop) : si l'octet du site n'est plus E8, pas d'appel.
+                        // Cible inchangée et traduite avec ce bloc : appel direct, comme avant.
                         _ if self.n.dynamic && ins.len() == 5 => {
+                            let local = direct.filter(|t| self.n.funcs.contains(t));
                             self.flush_regs();
                             let op_at = self.b.ins().iadd_imm_s(ret_addr, -5);
                             let op = self.b.ins().load(I8, MemFlagsData::trusted(), op_at, 0);
@@ -4244,11 +4240,29 @@ impl<'n, 'a, 'b> Tr<'n, 'a, 'b> {
                             if ps == 4 {
                                 t = self.b.ins().band_imm_u(t, 0xFFFF_FFFF);
                             }
+                            if let Some(static_target) = local {
+                                let fixed = self.b.ins().iadd_imm_s(self.base, static_target as i64);
+                                let same = self.b.ins().icmp(IntCC::Equal, t, fixed);
+                                let direct_call = self.b.create_block();
+                                let moved = self.b.create_block();
+                                self.b.ins().brif(same, direct_call, &[], moved, &[]);
+                                self.switch_block(direct_call);
+                                self.push(ret_addr);
+                                self.call_func(static_target);
+                                self.b.ins().jump(done, &[]);
+                                self.switch_block(moved);
+                            }
                             self.push(ret_addr);
                             self.call_address(t);
                             self.b.ins().jump(done, &[]);
                             self.switch_block(done);
                         }
+                        Some(t) if self.n.funcs.contains(&t) => {
+                            self.push(ret_addr);
+                            self.call_func(t);
+                        }
+                        // Code dynamique : appel par adresse (autre code du jeu, DLL, fonction de l'hôte, ou
+                        // fonction du bloc déjà traduite).
                         _ if self.n.dynamic => {
                             let t = self.b.ins().iconst(I64, ins.near_branch_target() as i64);
                             self.push(ret_addr);
@@ -4789,7 +4803,9 @@ impl<'n, 'a, 'b> Tr<'n, 'a, 'b> {
         if self.n.probe_fns.contains(&self.f.entry) {
             let ctx = self.ctx;
             let rva = self.b.ins().iconst(I64, self.f.entry as i64);
-            self.call_pure("rcn_op_probe", &[I64, I64], None, &[ctx, rva]);
+            let sp = self.get(4);
+            let sp = self.to64(sp);
+            self.call_pure("rcn_op_probe", &[I64, I64, I64], None, &[ctx, rva, sp]);
         }
     }
 
