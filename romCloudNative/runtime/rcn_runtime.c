@@ -2116,6 +2116,18 @@ static void live_add(RcnThread *t) {
     }
     pthread_mutex_unlock(&live_lock);
 }
+// Page juste sous la pile d'un thread du jeu (VirtualQuery des jeux 32 bits) : rendue comme la page de
+// garde de Windows, pour que le parcours des pages de la pile s'arrête au fond de celle-ci.
+int rcn_below_thread_stack(u64 page) {
+    int found = 0;
+    pthread_mutex_lock(&live_lock);
+    for (int i = 0; i < 256 && !found; i++) {
+        RcnThread *t = live_threads[i];
+        if (t && t->stack && page + 0x1000 == ((u64)(uintptr_t)t->stack & ~0xFFFull)) found = 1;
+    }
+    pthread_mutex_unlock(&live_lock);
+    return found;
+}
 RcnThread *rcn_thread_by_id(u32 thread_id) {
     RcnThread *found = NULL;
     pthread_mutex_lock(&live_lock);

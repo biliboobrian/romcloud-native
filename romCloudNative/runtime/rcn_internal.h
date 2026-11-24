@@ -275,6 +275,7 @@ u64 rcn_call_guest_n(RcnCtx *ctx, u64 fn, int n, const u64 *args);
 RcnLoaded *rcn_loaded_at(RcnProcess *proc, u64 address);
 // Thread du jeu en cours d'identifiant donné (Windows), ou NULL.
 RcnThread *rcn_thread_by_id(u32 thread_id);
+int rcn_below_thread_stack(u64 page);
 // Mise en pause des threads (rcn_suspend.c) : SuspendThread / ResumeThread / GetThreadContext d'un thread
 // en cours ; arrêt au passage par rcn_call d'un thread dont la pause est demandée.
 u32 rcn_suspend_thread(RcnCtx *ctx, RcnThread *t);

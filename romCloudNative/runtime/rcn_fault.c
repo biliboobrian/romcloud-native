@@ -66,6 +66,25 @@ enum {
     C32_EFLAGS = 0xC0, C32_ESP = 0xC4, C32_SS = 0xC8, C32_SIZE = 0x2CC,
 };
 
+// Mise au point (RCN_FAULT_LOG) : 12 premiers mots d'un objet de la mémoire basse du jeu, puis, sur `depth`
+// niveaux, ceux des objets que désignent ses 6 premiers mots.
+static void fault_dump_object(const char *name, u32 address, int depth) {
+    void *start = NULL;
+    size_t size = 0;
+    if (address < 0x10000 || !rcn_low_block_range(PTR(address), &start, &size) || address + 48 > (u64)(uintptr_t)start + size) return;
+    char text[200];
+    size_t n = 0;
+    for (int i = 0; i < 12 && n + 10 < sizeof text; i++) n += (size_t)snprintf(text + n, sizeof text - n, " %08x", rd32(address + 4u * (u32)i));
+    rcn_log("rcn :   %s = %08x :%s", name, address, text);
+    if (depth <= 0) return;
+    for (int i = 0; i < 6; i++) {
+        char child[48];
+        snprintf(child, sizeof child, "%s+%x", name, 4 * i);
+        u32 value = rd32(address + 4u * (u32)i);
+        if (value != address) fault_dump_object(child, value, depth - 1);
+    }
+}
+
 // Appelé par le code traduit (accès à la page nulle). Ne revient qu'avec une reprise décidée
 // (ctx->unwind) ; personne ne prend l'exception : arrêt du jeu.
 void rcn_op_guest_fault(RcnCtx *ctx, u64 eip, u64 address, u32 write) {
@@ -87,6 +106,14 @@ void rcn_op_guest_fault(RcnCtx *ctx, u64 eip, u64 address, u32 write) {
                 n += (size_t)snprintf(bytes + n, sizeof bytes - n, a == eip ? "|%02x" : " %02x", *(const u8 *)PTR(a));
             rcn_log("rcn :   eax %x ecx %x edx %x ebx %x esp %x ebp %x esi %x edi %x ; code%s", (u32)ctx->r[0], (u32)ctx->r[1],
                     (u32)ctx->r[2], (u32)ctx->r[3], (u32)ctx->r[4], (u32)ctx->r[5], (u32)ctx->r[6], (u32)ctx->r[7], bytes);
+            // La première fois : objets atteints depuis les registres et les arguments ([ebp+8], [ebp+12]),
+            // sur deux niveaux (objet de Mono : table virtuelle, verrou, champs ; liste : _items, _size…).
+            if (seen_count[slot] == 1) {
+                u32 roots[] = {(u32)ctx->r[0], (u32)ctx->r[1], (u32)ctx->r[2], (u32)ctx->r[3], (u32)ctx->r[6], (u32)ctx->r[7],
+                               rd32((u32)ctx->r[5] + 8), rd32((u32)ctx->r[5] + 12)};
+                static const char *const names[] = {"eax", "ecx", "edx", "ebx", "esi", "edi", "[ebp+8]", "[ebp+12]"};
+                for (int i = 0; i < 8; i++) fault_dump_object(names[i], roots[i], 2);
+            }
         }
     }
     // EXCEPTION_RECORD (80 octets), CONTEXT, puis EXCEPTION_POINTERS : un bloc dans la mémoire du jeu.

@@ -28,6 +28,7 @@ enum {
     MEM_RELEASE = 0x8000,
     MEM_PRIVATE = 0x20000,
     PAGE_EXECUTE_READWRITE = 0x40,
+    PAGE_READWRITE = 0x04,
     ERROR_INSUFFICIENT_BUFFER = 122,
 };
 
@@ -531,20 +532,26 @@ static void k32_VirtualQuery(RcnCtx *ctx) {
         // Bloc de la zone basse (pile d'un thread, VirtualAlloc, tas) : la région va jusqu'à sa fin, et son
         // allocation commence à son début. Le ramasse-miettes de Mono (Boehm) trouve ainsi le haut de la pile
         // d'un thread ; avec une région de 4 Ko, il en ignorait le reste et libérait des objets vivants.
+        // Protection : PAGE_READWRITE pour la mémoire du jeu, comme sous Windows (Boehm ne descend la pile que
+        // sur des pages PAGE_READWRITE : avec PAGE_EXECUTE_READWRITE il s'arrêtait à la première, ne parcourait
+        // pas la pile du thread et libérait des objets encore utilisés). La page juste sous une pile est une
+        // page de garde (PAGE_GUARD) : le parcours s'arrête au fond de la pile, sans entrer dans le bloc voisin.
         void *block = NULL;
         size_t block_size = 0;
         u64 alloc = in_image ? ctx->base : page, size = in_image ? ctx->base + ctx->image_size - page : 0x1000;
+        u32 protect = in_image ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE;
         if (!in_image && rcn_low_block_range((void *)(uintptr_t)A0, &block, &block_size)) {
             u64 start = (u64)(uintptr_t)block, end = start + block_size;
             alloc = start & ~0xFFFull;
             size = ((end + 0xFFF) & ~0xFFFull) - page;
         }
+        if (!in_image && rcn_below_thread_stack(page)) protect = PAGE_READWRITE | 0x100, size = 0x1000; // PAGE_GUARD
         wr32(info + 0, (u32)page);
         wr32(info + 4, (u32)alloc);
-        wr32(info + 8, PAGE_EXECUTE_READWRITE);
+        wr32(info + 8, in_image ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE);
         wr32(info + 12, (u32)size);
         wr32(info + 16, MEM_COMMIT);
-        wr32(info + 20, PAGE_EXECUTE_READWRITE);
+        wr32(info + 20, protect);
         wr32(info + 24, MEM_PRIVATE);
         RET(28);
         return;
