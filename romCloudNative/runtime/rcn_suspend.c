@@ -36,10 +36,16 @@ enum { RUNNING, PARKED, IN_RUNTIME, PARKED_CALL };
 static pthread_mutex_t init_lock = PTHREAD_MUTEX_INITIALIZER;
 static int signal_number;
 
+// Attente tant que la pause est demandée. Le compteur est relu au moins toutes les 20 ms : un réveil
+// perdu (reprise vue avant que le thread ne s'arrête, nouvelle pause pendant le réveil) ne peut pas
+// laisser le thread arrêté pour toujours, avec les verrous qu'il tient.
 static void park_wait(RcnThread *t) {
     while (__atomic_load_n(&t->suspend_count, __ATOMIC_SEQ_CST)) {
-        while (sem_wait(&t->suspend->go) != 0 && errno == EINTR) {
-        }
+        struct timespec until;
+        clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_nsec += 20 * 1000 * 1000;
+        if (until.tv_nsec >= 1000000000) until.tv_sec++, until.tv_nsec -= 1000000000;
+        sem_timedwait(&t->suspend->go, &until);
     }
 }
 
@@ -66,8 +72,13 @@ static void suspend_handler(int sig, siginfo_t *info, void *uc) {
         park_wait(t);
         __atomic_store_n(&t->suspend_state, RUNNING, __ATOMIC_SEQ_CST);
     } else {
-        t->suspend_esp = esp;
-        __atomic_store_n(&t->suspend_state, IN_RUNTIME, __ATOMIC_SEQ_CST);
+        // Déjà arrêté à un passage par rcn_call (nouvelle pause pendant son réveil) : il le reste, et son
+        // état aussi, sinon la reprise suivante ne le réveillerait pas.
+        u32 expected = RUNNING;
+        if (!__atomic_compare_exchange_n(&t->suspend_state, &expected, IN_RUNTIME, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) &&
+            expected != PARKED_CALL)
+            __atomic_store_n(&t->suspend_state, IN_RUNTIME, __ATOMIC_SEQ_CST);
+        if (expected != PARKED_CALL) t->suspend_esp = esp;
         sem_post(&t->suspend->ack);
     }
     errno = saved_errno;

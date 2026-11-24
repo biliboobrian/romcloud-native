@@ -16,6 +16,7 @@
 // RCN_STEAM_LOG=1 : nom des fonctions Steam demandées, pour voir ce que le jeu utilise.
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 #include "rcn_internal.h"
@@ -691,7 +692,22 @@ const RcnShim rcn_steam[] = {
 const size_t rcn_steam_count = sizeof rcn_steam / sizeof rcn_steam[0];
 
 // Fonction Steam demandée par le jeu, 64 bits ou 32 bits : la table, sinon un repli d'après le nom.
+// Jeu « sans plateforme en ligne » (RCN_HIDE_DLLS contient steam_api) : Steam absent, comme sur un PC sans
+// Steam. LoadLibrary refuse déjà le DLL ; ses fonctions importées directement (par une DLL du jeu, ex. le
+// SteamworksNative d'Ori) rendent toutes 0 : SteamAPI_Init échoue, et le jeu continue sans Steam.
+static int steam_hidden(void) {
+    const char *hide = getenv("RCN_HIDE_DLLS");
+    for (const char *p = hide; p && *p;) {
+        const char *end = strchr(p, ',');
+        size_t n = end ? (size_t)(end - p) : strlen(p);
+        if (n && n <= 9 && strncasecmp("steam_api", p, n) == 0) return 1;
+        p = end ? end + 1 : p + n;
+    }
+    return 0;
+}
+
 RcnFn rcn_steam_lookup(const char *name, int bits32) {
+    if (steam_hidden()) return steam_False;
     for (size_t i = 0; i < rcn_steam_count; i++) {
         if (!strcmp(rcn_steam[i].name, name)) return rcn_steam[i].fn;
     }

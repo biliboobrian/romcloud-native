@@ -72,7 +72,23 @@ void rcn_op_guest_fault(RcnCtx *ctx, u64 eip, u64 address, u32 write) {
     if (!ctx->bits32) rcn_fail(ctx, "acces a l'adresse 0x%llx (en 0x%llx)", (unsigned long long)address, (unsigned long long)eip);
     static int log = -1;
     if (log < 0) log = getenv("RCN_FAULT_LOG") != NULL;
-    if (log) rcn_log("rcn : faute d'acces en 0x%llx (adresse 0x%llx, %s)", (unsigned long long)eip, (unsigned long long)address, write ? "ecriture" : "lecture");
+    if (log) {
+        rcn_log("rcn : faute d'acces en 0x%llx (adresse 0x%llx, %s)", (unsigned long long)eip, (unsigned long long)address, write ? "ecriture" : "lecture");
+        // Les 10 premières fois par adresse : registres et code x86 autour (32 octets avant, 16 après), pour
+        // retrouver l'instruction et l'objet nul.
+        static u64 seen[64];
+        static u32 seen_count[64];
+        u32 slot = (u32)(eip * 0x9E3779B1u) & 63;
+        if (seen[slot] != eip) seen[slot] = eip, seen_count[slot] = 0;
+        if (seen_count[slot]++ < 10) {
+            char bytes[200] = "";
+            size_t n = 0;
+            for (u64 a = eip - 32; a < eip + 16 && n + 4 < sizeof bytes; a++)
+                n += (size_t)snprintf(bytes + n, sizeof bytes - n, a == eip ? "|%02x" : " %02x", *(const u8 *)PTR(a));
+            rcn_log("rcn :   eax %x ecx %x edx %x ebx %x esp %x ebp %x esi %x edi %x ; code%s", (u32)ctx->r[0], (u32)ctx->r[1],
+                    (u32)ctx->r[2], (u32)ctx->r[3], (u32)ctx->r[4], (u32)ctx->r[5], (u32)ctx->r[6], (u32)ctx->r[7], bytes);
+        }
+    }
     // EXCEPTION_RECORD (80 octets), CONTEXT, puis EXCEPTION_POINTERS : un bloc dans la mémoire du jeu.
     u8 *block = rcn_low_alloc(80 + C32_SIZE + 8, 1);
     if (!block) rcn_fail(ctx, "memoire insuffisante (exception)");
