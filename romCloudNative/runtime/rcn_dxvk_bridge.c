@@ -1941,11 +1941,40 @@ static VKAPI_ATTR VkResult VKAPI_CALL br_enum_dext(VkPhysicalDevice device, cons
     free(all);
     return r;
 }
+// Pilote fourni (Turnip) : correction de l'attente sans fin de KGSL (rcn_kgsl_fix.c) posée dès que le
+// pilote est chargé, après la création de l'instance (et redite à celle de l'appareil).
+static const char *br_driver_path;
+static PFN_vkCreateInstance br_real_create_instance;
+static PFN_vkCreateDevice br_real_create_device;
+static void br_kgsl_fix(void) {
+    static int told;
+    if (!br_driver_path) return;
+    int n = rcn_kgsl_fix(br_driver_path);
+    if (n > 0 && !told++) br_log("KGSL : attentes à délai nul corrigées dans le pilote (%d imports)\n", n);
+}
+static VKAPI_ATTR VkResult VKAPI_CALL br_create_instance(const VkInstanceCreateInfo *info, const VkAllocationCallbacks *alloc, VkInstance *out) {
+    VkResult r = br_real_create_instance(info, alloc, out);
+    br_kgsl_fix();
+    return r;
+}
+static VKAPI_ATTR VkResult VKAPI_CALL br_create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *info, const VkAllocationCallbacks *alloc, VkDevice *out) {
+    VkResult r = br_real_create_device(pd, info, alloc, out);
+    br_kgsl_fix();
+    return r;
+}
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL br_gipa(VkInstance instance, const char *name) {
     PFN_vkVoidFunction fn = br_real_gipa(instance, name);
-    if (fn && !strcmp(name, "vkEnumerateDeviceExtensionProperties")) {
+    if (fn && !strcmp(name, "vkEnumerateDeviceExtensionProperties") && br_vk_hidden()[0]) {
         br_real_enum_dext = (PFN_vkEnumerateDeviceExtensionProperties)fn;
         return (PFN_vkVoidFunction)br_enum_dext;
+    }
+    if (fn && br_driver_path && !strcmp(name, "vkCreateInstance")) {
+        br_real_create_instance = (PFN_vkCreateInstance)fn;
+        return (PFN_vkVoidFunction)br_create_instance;
+    }
+    if (fn && br_driver_path && !strcmp(name, "vkCreateDevice")) {
+        br_real_create_device = (PFN_vkCreateDevice)fn;
+        return (PFN_vkVoidFunction)br_create_device;
     }
     return fn;
 }
@@ -2041,7 +2070,8 @@ static int br_load(RcnCtx *ctx) {
         // Chaque bibliothèque a sa copie du chargeur Vulkan et de l'intégration au système de DXVK.
         PFN_SetLoader set = (PFN_SetLoader)dlsym(libs[i], "dxvk_android_set_vulkan_loader");
         br_real_gipa = dx.vk.get_instance_proc;
-        if (set) set(br_vk_hidden()[0] ? br_gipa : dx.vk.get_instance_proc);
+        br_driver_path = dx.vk.custom_driver ? dx.vk.path : NULL;
+        if (set) set(br_vk_hidden()[0] || br_driver_path ? br_gipa : dx.vk.get_instance_proc);
         dx.set_window[i] = (PFN_SetWindow)dlsym(libs[i], "dxvk_android_set_window");
     }
     dx.create_device = (PFN_CreateDevice)dlsym(dx.d3d11, "D3D11CreateDevice");
@@ -2094,7 +2124,9 @@ void *rcn_dxvk_d3d9_create(RcnCtx *ctx) {
             return NULL;
         }
         PFN_SetLoader set = (PFN_SetLoader)dlsym(dx.d3d9, "dxvk_android_set_vulkan_loader");
-        if (set) set(br_vk_hidden()[0] ? br_gipa : dx.vk.get_instance_proc);
+        br_real_gipa = dx.vk.get_instance_proc;
+        br_driver_path = dx.vk.custom_driver ? dx.vk.path : NULL;
+        if (set) set(br_vk_hidden()[0] || br_driver_path ? br_gipa : dx.vk.get_instance_proc);
         dx.set_window[2] = (PFN_SetWindow)dlsym(dx.d3d9, "dxvk_android_set_window");
         if (dx.window && dx.set_window[2])
             dx.set_window[2](dx.window, (u32)ANativeWindow_getWidth(dx.window), (u32)ANativeWindow_getHeight(dx.window));
@@ -2121,6 +2153,17 @@ static void br_after_present(RcnCtx *ctx, IDXGISwapChain *chain, UINT interval) 
     rcn_present(ctx, NULL, d.BufferDesc.Width, d.BufferDesc.Height, 0, 32, interval != 0);
     br_dump_calls();
     br_res_dump();
+    // Correction KGSL : questions à délai nul répondues (et pas encore finies), toutes les 10 s.
+    if (br_driver_path) {
+        static u64 last;
+        u64 now = rcn_now_ns();
+        if (now - last >= 10000000000ull) {
+            unsigned long long polls, pending;
+            rcn_kgsl_fix_stats(&polls, &pending);
+            if (last) br_log("KGSL : %llu questions sans attente (%llu pas encore finies)\n", polls, pending);
+            last = now;
+        }
+    }
 }
 #endif
 

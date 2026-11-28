@@ -31,4 +31,9 @@ PFN_vkVoidFunction rcn_vk_global(RcnVulkan *vk, const char *name);
 PFN_vkVoidFunction rcn_vk_instance(RcnVulkan *vk, VkInstance instance, const char *name);
 #endif
 
+// Turnip sur KGSL : attentes à délai nul répondues sans attendre (rcn_kgsl_fix.c), dans le pilote déjà
+// chargé depuis `driver_path`. Rend le nombre d'imports remplacés (0 : rien fait).
+int rcn_kgsl_fix(const char *driver_path);
+void rcn_kgsl_fix_stats(unsigned long long *polls, unsigned long long *pending);
+
 #endif
