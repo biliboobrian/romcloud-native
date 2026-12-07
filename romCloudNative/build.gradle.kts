@@ -21,7 +21,9 @@ val releaseStoreFile = signingValue("ROMCLOUD_KEYSTORE_FILE", "storeFile")
 
 android {
     namespace = "com.romcloud.rcnative"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         applicationId = "com.romcloud.rcnative"
