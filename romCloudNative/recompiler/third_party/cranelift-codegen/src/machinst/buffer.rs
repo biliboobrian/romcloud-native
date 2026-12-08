@@ -591,7 +591,7 @@ impl<I: VCodeInst> MachBuffer<I> {
 
     /// Current offset from start of buffer.
     pub fn cur_offset(&self) -> CodeOffset {
-        self.data.len() as CodeOffset
+        CodeOffset::try_from(self.data.len()).expect("code offset exceeds 4 GiB")
     }
 
     /// Add a byte.
@@ -1767,13 +1767,13 @@ impl<I: VCodeInst> MachBuffer<I> {
         target: &T,
         addend: Addend,
     ) {
-        self.add_reloc_at_offset(self.data.len() as CodeOffset, kind, target, addend);
+        self.add_reloc_at_offset(self.cur_offset(), kind, target, addend);
     }
 
     /// Add a trap record at the current offset.
     pub fn add_trap(&mut self, code: TrapCode) {
         self.inner.traps.push(MachTrap {
-            offset: self.inner.data.len() as CodeOffset,
+            offset: self.cur_offset(),
             code,
         });
     }
@@ -1796,13 +1796,13 @@ impl<I: VCodeInst> MachBuffer<I> {
         let exception_handler_range = start..end;
 
         self.inner.call_sites.push(MachCallSite {
-            ret_addr: self.inner.data.len() as CodeOffset,
+            ret_addr: self.cur_offset(),
             frame_offset,
             exception_handler_range,
         });
     }
 
-    /// Add a patchable call record at the current offset The actual
+    /// Add a patchable call record at the current offset. The actual
     /// call is expected to have been emitted; the VCodeInst trait
     /// specifies how to NOP it out, and we carry that information to
     /// the finalized Machbuffer.
@@ -1952,7 +1952,7 @@ impl MachBufferFinalized {
 
     /// Get the total required size for the code.
     pub fn total_size(&self) -> CodeOffset {
-        self.data.len() as CodeOffset
+        CodeOffset::try_from(self.data.len()).expect("code offset exceeds 4 GiB")
     }
 
     /// Return the code in this mach buffer as a hex string for testing purposes.
@@ -1996,6 +1996,11 @@ impl MachBufferFinalized {
     /// Get the list of trap records for this code.
     pub fn traps(&self) -> &[MachTrap] {
         &self.traps[..]
+    }
+
+    /// Get the unwind instructions and their code offsets for this code.
+    pub fn unwind_info(&self) -> &[(CodeOffset, UnwindInst)] {
+        &self.unwind_info[..]
     }
 
     /// Get the user stack map metadata for this code.

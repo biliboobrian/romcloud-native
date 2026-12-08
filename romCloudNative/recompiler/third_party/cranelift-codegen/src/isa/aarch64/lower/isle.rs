@@ -342,7 +342,7 @@ impl Context for IsleContext<'_, '_, MInst, AArch64Backend> {
     /// This is target-word-size dependent.  And it excludes booleans and reftypes.
     fn valid_atomic_transaction(&mut self, ty: Type) -> Option<Type> {
         match ty {
-            I8 | I16 | I32 | I64 => Some(ty),
+            I8 | I16 | I32 | I64 | I128 => Some(ty),
             _ => None,
         }
     }
@@ -522,6 +522,10 @@ impl Context for IsleContext<'_, '_, MInst, AArch64Backend> {
 
     fn u8_into_uimm5(&mut self, x: u8) -> UImm5 {
         UImm5::maybe_from_u8(x).unwrap()
+    }
+
+    fn u8_into_uimm6(&mut self, x: u8) -> UImm6 {
+        UImm6::maybe_from_u8(x).unwrap()
     }
 
     fn u8_into_imm12(&mut self, x: u8) -> Imm12 {
